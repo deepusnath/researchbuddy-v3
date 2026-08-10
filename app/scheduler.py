@@ -10,7 +10,7 @@ from .services.intelligence import researcher_brief
 _stop = threading.Event()
 _thread = None
 
-def _cycle():
+def run_maintenance():
     with connect() as conn:
         asyncio.run(verify_all(conn))
         today = date.today()
@@ -32,7 +32,7 @@ def _runner():
     delay = max(1, settings.verify_interval_hours) * 3600
     while not _stop.wait(delay):
         try:
-            _cycle()
+            run_maintenance()
         except Exception:
             pass
 

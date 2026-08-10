@@ -1,10 +1,10 @@
 from __future__ import annotations
-import sqlite3
+import hashlib, sqlite3
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .auth import get_current_user, hash_password, verify_password, issue_session, now_iso
@@ -15,7 +15,9 @@ from .services.verifier import verify_opportunity, verify_all
 from .services.scholarly import search_crossref, search_openalex, search_semantic_scholar, journal_radar
 from .services.discovery import discover_web_candidates
 from .services.abstracts import generate_abstract
-from .scheduler import start_scheduler, stop_scheduler
+from .scheduler import run_maintenance, start_scheduler, stop_scheduler
+from .config import settings
+from .maintenance_auth import verify_maintenance_credential
 from .v3 import router as v3_router
 
 @asynccontextmanager
@@ -27,8 +29,19 @@ async def lifespan(app: FastAPI):
     yield
     stop_scheduler()
 
-app = FastAPI(title="ResearchBuddy OS V3", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="ResearchBuddy OS V3", version="3.1.0", lifespan=lifespan)
 app.include_router(v3_router)
+
+@app.middleware("http")
+async def security_headers(request,call_next):
+    response=await call_next(request)
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["X-Frame-Options"]="DENY"
+    response.headers["Referrer-Policy"]="strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
+    if request.url.scheme=="https" or request.headers.get("x-forwarded-proto")=="https":
+        response.headers["Strict-Transport-Security"]="max-age=31536000; includeSubDomains"
+    return response
 
 class AuthIn(BaseModel):
     email: str
@@ -83,7 +96,14 @@ class DiscoverIn(BaseModel):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "3.0.0", "time": now_iso() + "Z"}
+    return {"ok": True, "version": "3.1.0", "time": now_iso() + "Z"}
+
+@app.post("/api/internal/maintenance",include_in_schema=False)
+def maintenance(authorization:str|None=Header(default=None),x_maintenance_token:str|None=Header(default=None)):
+    if not verify_maintenance_credential(authorization,x_maintenance_token):
+        raise HTTPException(404,"Not found")
+    run_maintenance()
+    return {"ok":True,"finished_at":now_iso()+"Z"}
 
 @app.post("/api/auth/register")
 def register(body: AuthIn, conn: sqlite3.Connection = Depends(get_conn)):
@@ -103,11 +123,24 @@ def register(body: AuthIn, conn: sqlite3.Connection = Depends(get_conn)):
     return {"token": issue_session(conn, uid), "user": user}
 
 @app.post("/api/auth/login")
-def login(body: AuthIn, conn: sqlite3.Connection = Depends(get_conn)):
-    user = one(conn, "SELECT * FROM users WHERE email=?", (body.email.strip().lower(),))
+def login(body:AuthIn,request:Request,conn:sqlite3.Connection=Depends(get_conn)):
+    email=body.email.strip().lower();client_ip=request.client.host if request.client else "unknown"
+    if settings.trust_proxy_headers and request.headers.get("x-forwarded-for"):client_ip=request.headers["x-forwarded-for"].split(",",1)[0].strip()
+    identity=hashlib.sha256(f"{email}|{client_ip}".encode()).hexdigest();utcnow=datetime.now(UTC).replace(tzinfo=None);cutoff=(utcnow-timedelta(minutes=15)).isoformat(timespec="seconds")
+    failures=one(conn,"SELECT COUNT(*) AS n FROM auth_attempts WHERE identity_hash=? AND success=0 AND attempted_at>=?",(identity,cutoff))["n"]
+    if failures>=10:raise HTTPException(429,"Too many login attempts. Try again later.")
+    user = one(conn, "SELECT * FROM users WHERE email=?", (email,))
     if not user or not verify_password(body.password, user["password_hash"]):
+        conn.execute("INSERT INTO auth_attempts(identity_hash,attempted_at,success) VALUES(?,?,0)",(identity,now_iso()));conn.commit()
         raise HTTPException(401, "Invalid credentials")
+    conn.execute("INSERT INTO auth_attempts(identity_hash,attempted_at,success) VALUES(?,?,1)",(identity,now_iso()));conn.execute("DELETE FROM auth_attempts WHERE attempted_at<?",((utcnow-timedelta(days=1)).isoformat(timespec="seconds"),));conn.commit()
     return {"token": issue_session(conn, user["id"]), "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
+
+@app.post("/api/auth/logout")
+def logout(authorization:str|None=Header(default=None),user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
+    token_hash=hashlib.sha256(authorization[7:].encode()).hexdigest()
+    conn.execute("DELETE FROM sessions WHERE token_hash=? AND user_id=?",(token_hash,user["id"]));conn.commit()
+    return {"ok":True}
 
 @app.get("/api/me")
 def me(user: dict = Depends(get_current_user)):

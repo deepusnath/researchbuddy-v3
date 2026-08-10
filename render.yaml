@@ -10,13 +10,22 @@ services:
     autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
-        value: sqlite:///./data/researchbuddy.db
+        fromDatabase:
+          name: researchbuddy-db
+          property: connectionString
       - key: SESSION_DAYS
         value: 30
       - key: SCHEDULER_ENABLED
         value: "true"
       - key: VERIFY_INTERVAL_HOURS
         value: 12
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
       - key: PYTHON_VERSION
         value: 3.13.5
-
+databases:
+  - name: researchbuddy-db
+    plan: free
+    region: singapore
+    databaseName: researchbuddy
+    user: researchbuddy

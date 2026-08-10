@@ -18,5 +18,7 @@ class Settings:
     llm_api_base: str = os.getenv("LLM_API_BASE", "")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
     llm_model: str = os.getenv("LLM_MODEL", "")
+    maintenance_token: str = os.getenv("MAINTENANCE_TOKEN", "")
+    trust_proxy_headers: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in {"1", "true", "yes"}
 
 settings = Settings()

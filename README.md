@@ -19,11 +19,20 @@ V3 is an additive upgrade: existing V2 accounts, projects, opportunities, shortl
 
 The V3 API is under `/api/v3`; V2 routes remain available for compatibility.
 
+## V3.1 reliability and security
+
+- SQLite remains the zero-configuration local default; deployed environments can use PostgreSQL through the same parameterized query layer.
+- Database initialization is versioned in `schema_migrations`; migration 2 adds persistent login-attempt throttling.
+- Sessions can be revoked through `/api/auth/logout`.
+- Responses include content-type, framing, referrer, permissions, and HTTPS transport security headers.
+- Scheduled maintenance uses short-lived GitHub Actions OIDC credentials restricted to this repository, its `main` branch, and the maintenance workflow. No permanent scheduler secret is required.
+- The architecture decision and trade-offs are recorded in `docs/adr/0001-production-persistence.md`.
+
 ## Free deployment
 
-This repository includes a Render Blueprint in `render.yaml`. Connect the GitHub repository in Render and create a Blueprint deployment; commits to the default branch then deploy automatically.
+This repository includes a Render Blueprint in `render.yaml`. Connect the GitHub repository in Render and create a Blueprint deployment; commits to the default branch then deploy automatically. V3.1 provisions PostgreSQL and injects its connection string into the web service.
 
-The free web-service filesystem is ephemeral. The bundled SQLite database is suitable for evaluating ResearchBuddy, but accounts and workspace changes can disappear when the service restarts, redeploys, or spins down. Do not use the free deployment for durable or sensitive research data. A production deployment requires persistent storage and production-grade secret management.
+The free Render PostgreSQL plan persists across web-service restarts, but Render currently expires free databases after 30 days and does not provide backups. The free deployment remains a preview environment. A production deployment requires a non-expiring database plan, backups, monitoring, and production-grade secret management.
 
 ## Existing V2 foundations retained
 
