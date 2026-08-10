@@ -1,18 +1,14 @@
 from __future__ import annotations
-import sqlite3
+import re, sqlite3
 from pathlib import Path
+from typing import Any
 from .config import settings
 
-
-def _db_path() -> str:
-    url = settings.database_url
-    if not url.startswith("sqlite:///"):
-        raise RuntimeError("V2 local edition currently supports SQLite DATABASE_URL values only")
-    path = url.replace("sqlite:///", "", 1)
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    return path
-
-DB_PATH = _db_path()
+def database_backend(url: str | None = None) -> str:
+    value=url or settings.database_url
+    if value.startswith("sqlite:///"): return "sqlite"
+    if value.startswith(("postgresql://","postgres://")): return "postgresql"
+    raise RuntimeError("DATABASE_URL must use sqlite:/// or postgresql://")
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -125,15 +121,75 @@ CREATE TABLE IF NOT EXISTS researcher_briefs (
 );
 """
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+def postgres_schema() -> str:
+    return re.sub(r"^PRAGMA .*?;$", "", SCHEMA, flags=re.M).replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY")
 
-def init_db() -> None:
-    with connect() as conn:
-        conn.executescript(SCHEMA)
+AUTH_ATTEMPTS_SCHEMA="""
+CREATE TABLE IF NOT EXISTS auth_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, identity_hash TEXT NOT NULL,
+  attempted_at TEXT NOT NULL, success INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_auth_attempt_identity_time ON auth_attempts(identity_hash,attempted_at);
+"""
+
+class InsertResult:
+    def __init__(self,lastrowid=None,rowcount=0):self.lastrowid=lastrowid;self.rowcount=rowcount
+
+class PostgresConnection:
+    """Small DB-API bridge that keeps existing parameterized queries portable."""
+    def __init__(self,raw):self.raw=raw
+    @staticmethod
+    def _sql(sql:str)->str:
+        statement=sql.replace("?","%s")
+        if re.match(r"\s*INSERT\s+OR\s+IGNORE",statement,re.I):
+            statement=re.sub(r"INSERT\s+OR\s+IGNORE","INSERT",statement,count=1,flags=re.I)+" ON CONFLICT DO NOTHING"
+        return statement
+    def execute(self,sql:str,params=()):
+        statement=self._sql(sql)
+        is_insert=bool(re.match(r"\s*INSERT\s+",statement,re.I))
+        if is_insert and "RETURNING" not in statement.upper() and "schema_migrations" not in statement.lower(): statement+=" RETURNING id"
+        cur=self.raw.execute(statement,params)
+        if is_insert and "RETURNING" in statement.upper():
+            row=cur.fetchone()
+            value=(row.get("id") if isinstance(row,dict) else row[0]) if row else None
+            return InsertResult(value,cur.rowcount)
+        return cur
+    def executescript(self,script:str):
+        for statement in script.split(";"):
+            if statement.strip():self.raw.execute(statement)
+    def commit(self):return self.raw.commit()
+    def rollback(self):return self.raw.rollback()
+    def close(self):return self.raw.close()
+    def __enter__(self):return self
+    def __exit__(self,kind,value,tb):
+        if kind:self.rollback()
+        else:self.commit()
+        self.close()
+
+def connect(url: str | None = None):
+    value=url or settings.database_url
+    if database_backend(value)=="sqlite":
+        path=value.replace("sqlite:///", "", 1)
+        Path(path).parent.mkdir(parents=True,exist_ok=True)
+        conn=sqlite3.connect(path,check_same_thread=False)
+        conn.row_factory=sqlite3.Row;conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+    import psycopg
+    from psycopg.rows import dict_row
+    normalized="postgresql://"+value.split("://",1)[1]
+    return PostgresConnection(psycopg.connect(normalized,row_factory=dict_row))
+
+def init_db(url: str | None = None) -> None:
+    with connect(url) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+        current=one(conn,"SELECT MAX(version) AS version FROM schema_migrations")
+        version=int((current or {}).get("version") or 0);backend=database_backend(url)
+        migrations=[(1,SCHEMA if backend=="sqlite" else postgres_schema()),(2,AUTH_ATTEMPTS_SCHEMA if backend=="sqlite" else AUTH_ATTEMPTS_SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY"))]
+        for target,script in migrations:
+            if version>=target:continue
+            conn.executescript(script)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(?,datetime('now'))" if backend=="sqlite" else "INSERT INTO schema_migrations(version,applied_at) VALUES(?,CURRENT_TIMESTAMP::text)",(target,))
+            version=target
         conn.commit()
 
 def get_conn():
@@ -143,9 +199,9 @@ def get_conn():
     finally:
         conn.close()
 
-def one(conn: sqlite3.Connection, sql: str, params=()):
+def one(conn: Any, sql: str, params=()):
     row = conn.execute(sql, params).fetchone()
     return dict(row) if row else None
 
-def all_rows(conn: sqlite3.Connection, sql: str, params=()):
+def all_rows(conn: Any, sql: str, params=()):
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
