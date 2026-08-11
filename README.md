@@ -30,9 +30,9 @@ The V3 API is under `/api/v3`; V2 routes remain available for compatibility.
 
 ## Free deployment
 
-This repository includes a Render Blueprint in `render.yaml`. Connect the GitHub repository in Render and create a Blueprint deployment; commits to the default branch then deploy automatically. V3.1 provisions PostgreSQL and injects its connection string into the web service.
+This repository includes a Render Blueprint in `render.yaml`. Connect the GitHub repository in Render and create a Blueprint deployment; commits to the default branch then deploy automatically. `DATABASE_URL` is a dashboard-managed secret so Blueprint syncs cannot replace the selected production provider.
 
-The free Render PostgreSQL plan persists across web-service restarts, but Render currently expires free databases after 30 days and does not provide backups. The free deployment remains a preview environment. A production deployment requires a non-expiring database plan, backups, monitoring, and production-grade secret management.
+The live deployment uses a non-expiring Neon Free PostgreSQL project in Singapore. A daily workflow creates an encrypted dump, restores it into isolated PostgreSQL 18, verifies research-provenance integrity, and retains the encrypted artifact for 30 days. Free web and database services still have quotas, cold starts, and no production SLA; upgrade before material or regulated research use.
 
 ## Existing V2 foundations retained
 
@@ -93,3 +93,5 @@ pytest -q
 ```
 
 GitHub Actions also runs Python compilation, JavaScript and deployment-YAML validation, the complete SQLite test suite, a real PostgreSQL integration flow, and dependency vulnerability auditing. See `docs/branch-protection.md` for the required `main` branch gates.
+
+Production database migration, encrypted backup, restore verification, and rollback procedures are documented in `docs/database-runbook.md`.
