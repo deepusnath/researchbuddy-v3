@@ -1,0 +1,87 @@
+name: Production database backup
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup-and-restore-test:
+    name: Encrypted backup and restore verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: restore_test
+          POSTGRES_PASSWORD: restore_test_only
+          POSTGRES_DB: researchbuddy_restore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U restore_test -d researchbuddy_restore_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+      RESTORE_DATABASE_URL: postgresql://restore_test:restore_test_only@127.0.0.1:5432/researchbuddy_restore_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Require backup secrets
+        run: test -n "$PRODUCTION_DATABASE_URL" && test -n "$BACKUP_ENCRYPTION_KEY"
+      - name: Capture source integrity manifest
+        run: python -m scripts.database_integrity snapshot --database-url-env PRODUCTION_DATABASE_URL --output "$RUNNER_TEMP/source-manifest.json"
+      - name: Create PostgreSQL 18 custom-format dump
+        run: >-
+          docker run --rm --network host
+          -v "$RUNNER_TEMP:/backup"
+          -e PRODUCTION_DATABASE_URL
+          postgres:18-alpine
+          sh -c 'pg_dump "$PRODUCTION_DATABASE_URL" --format=custom --no-owner --no-privileges --file=/backup/researchbuddy.dump'
+      - name: Restore into isolated PostgreSQL
+        run: >-
+          docker run --rm --network host
+          -v "$RUNNER_TEMP:/backup"
+          -e RESTORE_DATABASE_URL
+          postgres:18-alpine
+          sh -c 'pg_restore --dbname="$RESTORE_DATABASE_URL" --no-owner --no-privileges /backup/researchbuddy.dump'
+      - name: Verify restored counts and research-integrity provenance
+        run: python -m scripts.database_integrity compare --expected "$RUNNER_TEMP/source-manifest.json" --database-url-env RESTORE_DATABASE_URL
+      - name: Encrypt backup
+        run: >-
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -md sha256
+          -pass env:BACKUP_ENCRYPTION_KEY
+          -in "$RUNNER_TEMP/researchbuddy.dump"
+          -out "$RUNNER_TEMP/researchbuddy.dump.enc"
+      - name: Record encrypted artifact checksum
+        run: cd "$RUNNER_TEMP" && sha256sum researchbuddy.dump.enc > researchbuddy.dump.enc.sha256
+      - name: Remove plaintext database dump
+        run: rm -f "$RUNNER_TEMP/researchbuddy.dump"
+      - name: Upload encrypted backup with 30-day retention
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: researchbuddy-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/researchbuddy.dump.enc
+            ${{ runner.temp }}/researchbuddy.dump.enc.sha256
+          retention-days: 30
+          if-no-files-found: error
+      - name: Ensure plaintext cleanup
+        if: always()
+        run: rm -f "$RUNNER_TEMP/researchbuddy.dump"

@@ -8,7 +8,7 @@ from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .auth import get_current_user, hash_password, verify_password, issue_session, now_iso
-from .db import init_db, get_conn, connect, one, all_rows
+from .db import init_db, get_conn, connect, one, all_rows, database_backend
 from .seed import seed_global_opportunities, seed_demo_user
 from .services.fit import fit_opportunity
 from .services.verifier import verify_opportunity, verify_all
@@ -95,8 +95,9 @@ class DiscoverIn(BaseModel):
     count: int = 8
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "version": "3.1.0", "time": now_iso() + "Z"}
+def health(conn=Depends(get_conn)):
+    schema_version=one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]
+    return {"ok":True,"version":"3.1.0","time":now_iso()+"Z","database":database_backend(),"schema_version":schema_version}
 
 @app.post("/api/internal/maintenance",include_in_schema=False)
 def maintenance(authorization:str|None=Header(default=None),x_maintenance_token:str|None=Header(default=None)):
