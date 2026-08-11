@@ -19,6 +19,15 @@ V3 is an additive upgrade: existing V2 accounts, projects, opportunities, shortl
 
 The V3 API is under `/api/v3`; V2 routes remain available for compatibility.
 
+## V3.2 provider integrity and provenance
+
+- Crossref, OpenAlex, Semantic Scholar, and ORCID share bounded retry, timeout, cache, and normalized-error behavior.
+- Cursor/offset pagination is capped to prevent unbounded provider requests.
+- Missing bibliographic fields remain unknown rather than being invented or converted to zero.
+- Exact DOI and provider-ID matches deduplicate while retaining every raw provider source.
+- Uncertain normalized title/year matches stay separate and are explicitly flagged for review.
+- Schema migration 3 adds independently attributable `literature_sources` records.
+
 ## V3.1 reliability and security
 
 - SQLite remains the zero-configuration local default; deployed environments can use PostgreSQL through the same parameterized query layer.
@@ -95,3 +104,5 @@ pytest -q
 GitHub Actions also runs Python compilation, JavaScript and deployment-YAML validation, the complete SQLite test suite, a real PostgreSQL integration flow, and dependency vulnerability auditing. See `docs/branch-protection.md` for the required `main` branch gates.
 
 Production database migration, encrypted backup, restore verification, and rollback procedures are documented in `docs/database-runbook.md`.
+
+Scholarly-provider retry, pagination, caching, normalization, provenance, and deduplication rules are documented in `docs/provider-integrations.md`.

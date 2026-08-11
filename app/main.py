@@ -13,6 +13,7 @@ from .seed import seed_global_opportunities, seed_demo_user
 from .services.fit import fit_opportunity
 from .services.verifier import verify_opportunity, verify_all
 from .services.scholarly import search_crossref, search_openalex, search_semantic_scholar, journal_radar
+from .services.provider_http import ProviderError
 from .services.discovery import discover_web_candidates
 from .services.abstracts import generate_abstract
 from .scheduler import run_maintenance, start_scheduler, stop_scheduler
@@ -29,7 +30,7 @@ async def lifespan(app: FastAPI):
     yield
     stop_scheduler()
 
-app = FastAPI(title="ResearchBuddy OS V3", version="3.1.0", lifespan=lifespan)
+app = FastAPI(title="ResearchBuddy OS V3", version="3.2.0", lifespan=lifespan)
 app.include_router(v3_router)
 
 @app.middleware("http")
@@ -97,7 +98,7 @@ class DiscoverIn(BaseModel):
 @app.get("/api/health")
 def health(conn=Depends(get_conn)):
     schema_version=one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]
-    return {"ok":True,"version":"3.1.0","time":now_iso()+"Z","database":database_backend(),"schema_version":schema_version}
+    return {"ok":True,"version":"3.2.0","time":now_iso()+"Z","database":database_backend(),"schema_version":schema_version}
 
 @app.post("/api/internal/maintenance",include_in_schema=False)
 def maintenance(authorization:str|None=Header(default=None),x_maintenance_token:str|None=Header(default=None)):
@@ -323,19 +324,21 @@ async def scholar_search(q: str, provider: str = "crossref", user: dict = Depend
         if provider == "semantic_scholar":
             return await search_semantic_scholar(q)
         raise HTTPException(400, "Unknown provider")
-    except RuntimeError as e:
-        raise HTTPException(503, str(e))
+    except ProviderError as e:
+        raise HTTPException(503, e.as_dict())
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(502, f"Scholarly provider error: {e}")
+    except Exception:
+        raise HTTPException(502,"Scholarly provider response could not be normalized")
 
 @app.get("/api/journal-radar")
 async def journals(q: str, user: dict = Depends(get_current_user)):
     try:
         return await journal_radar(q)
-    except Exception as e:
-        raise HTTPException(502, f"Crossref journal radar error: {e}")
+    except ProviderError as e:
+        raise HTTPException(503,e.as_dict())
+    except Exception:
+        raise HTTPException(502,"Crossref journal metadata could not be normalized")
 
 @app.get("/api/agent-runs")
 def agent_runs(user: dict = Depends(get_current_user), conn: sqlite3.Connection = Depends(get_conn)):

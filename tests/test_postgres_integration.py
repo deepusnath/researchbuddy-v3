@@ -22,5 +22,5 @@ def test_postgres_migrations_and_core_research_flow():
         assert work["evidence_status"]=="metadata_only"
         assert graph["nodes"]>=5 and graph["edges"]>=4
         assert strategy["priorities"][0]["linked_works"]==1
-        assert one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]==2
+        assert one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]==3
         conn.execute("DELETE FROM users WHERE id=?",(uid,));conn.commit()

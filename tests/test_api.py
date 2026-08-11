@@ -32,8 +32,8 @@ def test_authenticated_v3_library_calendar_and_logout(tmp_path):
 def test_security_headers_and_hidden_maintenance_endpoint(tmp_path):
     client=client_for(tmp_path)
     response=client.get("/api/health",headers={"x-forwarded-proto":"https"})
-    assert response.status_code==200 and response.json()["version"]=="3.1.0"
-    assert response.json()["database"]=="sqlite" and response.json()["schema_version"]==2
+    assert response.status_code==200 and response.json()["version"]=="3.2.0"
+    assert response.json()["database"]=="sqlite" and response.json()["schema_version"]==3
     assert response.headers["x-content-type-options"]=="nosniff"
     assert response.headers["x-frame-options"]=="DENY"
     assert "max-age" in response.headers["strict-transport-security"]

@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS literature_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, project_id INTEGER NULL,
   provider TEXT NOT NULL DEFAULT 'manual', external_id TEXT NOT NULL DEFAULT '', doi TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL, authors TEXT NOT NULL DEFAULT '', abstract TEXT NOT NULL DEFAULT '', venue TEXT NOT NULL DEFAULT '',
-  publication_year INTEGER NULL, citation_count INTEGER NOT NULL DEFAULT 0, item_type TEXT NOT NULL DEFAULT '',
+  publication_year INTEGER NULL, citation_count INTEGER NULL, item_type TEXT NOT NULL DEFAULT '',
   url TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
   evidence_status TEXT NOT NULL DEFAULT 'metadata_only', source_payload TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -86,6 +86,14 @@ CREATE TABLE IF NOT EXISTS literature_items (
   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
   UNIQUE(user_id, provider, external_id)
 );
+CREATE TABLE IF NOT EXISTS literature_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, literature_item_id INTEGER NOT NULL,
+  provider TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '', doi TEXT NOT NULL DEFAULT '',
+  raw_payload TEXT NOT NULL DEFAULT '{}', retrieved_at TEXT NOT NULL,
+  FOREIGN KEY(literature_item_id) REFERENCES literature_items(id) ON DELETE CASCADE,
+  UNIQUE(literature_item_id,provider,external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_literature_sources_identity ON literature_sources(provider,external_id);
 CREATE TABLE IF NOT EXISTS graph_nodes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, node_type TEXT NOT NULL, key TEXT NOT NULL,
   label TEXT NOT NULL, metadata TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -130,6 +138,42 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
   attempted_at TEXT NOT NULL, success INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_auth_attempt_identity_time ON auth_attempts(identity_hash,attempted_at);
+"""
+
+LITERATURE_SOURCES_SCHEMA="""
+CREATE TABLE IF NOT EXISTS literature_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, literature_item_id INTEGER NOT NULL,
+  provider TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '', doi TEXT NOT NULL DEFAULT '',
+  raw_payload TEXT NOT NULL DEFAULT '{}', retrieved_at TEXT NOT NULL,
+  FOREIGN KEY(literature_item_id) REFERENCES literature_items(id) ON DELETE CASCADE,
+  UNIQUE(literature_item_id,provider,external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_literature_sources_identity ON literature_sources(provider,external_id);
+INSERT OR IGNORE INTO literature_sources(literature_item_id,provider,external_id,doi,raw_payload,retrieved_at)
+SELECT id,provider,external_id,doi,source_payload,updated_at FROM literature_items;
+"""
+
+SQLITE_LITERATURE_MIGRATION="""
+PRAGMA foreign_keys=OFF;
+BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS literature_items_v3;
+CREATE TABLE literature_items_v3 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, project_id INTEGER NULL,
+  provider TEXT NOT NULL DEFAULT 'manual', external_id TEXT NOT NULL DEFAULT '', doi TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL, authors TEXT NOT NULL DEFAULT '', abstract TEXT NOT NULL DEFAULT '', venue TEXT NOT NULL DEFAULT '',
+  publication_year INTEGER NULL, citation_count INTEGER NULL, item_type TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  evidence_status TEXT NOT NULL DEFAULT 'metadata_only', source_payload TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL,
+  UNIQUE(user_id, provider, external_id)
+);
+INSERT INTO literature_items_v3 SELECT * FROM literature_items;
+DROP TABLE literature_items;
+ALTER TABLE literature_items_v3 RENAME TO literature_items;
+COMMIT;
+PRAGMA foreign_keys=ON;
 """
 
 class InsertResult:
@@ -184,13 +228,14 @@ def init_db(url: str | None = None) -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
         current=one(conn,"SELECT MAX(version) AS version FROM schema_migrations")
         version=int((current or {}).get("version") or 0);backend=database_backend(url)
-        migrations=[(1,SCHEMA if backend=="sqlite" else postgres_schema()),(2,AUTH_ATTEMPTS_SCHEMA if backend=="sqlite" else AUTH_ATTEMPTS_SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY"))]
+        source_migration=SQLITE_LITERATURE_MIGRATION+LITERATURE_SOURCES_SCHEMA if backend=="sqlite" else "ALTER TABLE literature_items ALTER COLUMN citation_count DROP NOT NULL; ALTER TABLE literature_items ALTER COLUMN citation_count DROP DEFAULT;"+LITERATURE_SOURCES_SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY").replace("INSERT OR IGNORE INTO","INSERT INTO").replace("SELECT id,provider,external_id,doi,source_payload,updated_at FROM literature_items;","SELECT id,provider,external_id,doi,source_payload,updated_at FROM literature_items ON CONFLICT DO NOTHING;")
+        migrations=[(1,SCHEMA if backend=="sqlite" else postgres_schema()),(2,AUTH_ATTEMPTS_SCHEMA if backend=="sqlite" else AUTH_ATTEMPTS_SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY")),(3,source_migration)]
         for target,script in migrations:
             if version>=target:continue
             conn.executescript(script)
             conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(?,datetime('now'))" if backend=="sqlite" else "INSERT INTO schema_migrations(version,applied_at) VALUES(?,CURRENT_TIMESTAMP::text)",(target,))
             version=target
-        conn.commit()
+            conn.commit()
 
 def get_conn():
     conn = connect()

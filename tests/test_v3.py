@@ -1,4 +1,4 @@
-import sqlite3
+import json, sqlite3
 from datetime import date, timedelta
 from app.db import SCHEMA, one
 from app.services.library import canonical_orcid, save_item
@@ -19,6 +19,18 @@ def test_library_is_idempotent_and_preserves_provenance():
     assert first["id"]==second["id"]
     assert second["citation_count"]==4
     assert second["evidence_status"]=="metadata_only"
+    assert len(second["sources"])==1 and second["deduplication"]["matched_by"]=="provider_id"
+
+def test_library_deduplicates_exact_doi_and_flags_uncertain_title_year():
+    conn=db()
+    first=save_item(conn,1,{"provider":"Crossref","id":"crossref-1","doi":"10.1000/shared","title":"Exact DOI work","year":2026,"raw_payload":{"source":"crossref"}},1)
+    second=save_item(conn,1,{"provider":"OpenAlex","id":"openalex-1","doi":"https://doi.org/10.1000/SHARED","title":"Provider title variant","year":2026,"raw_payload":{"source":"openalex"}},1)
+    assert first["id"]==second["id"] and len(second["sources"])==2
+    assert {json.loads(source["raw_payload"])["source"] for source in second["sources"]}=={"crossref","openalex"}
+    left=save_item(conn,1,{"provider":"Crossref","id":"left","doi":"10.1000/left","title":"Ambiguous shared title","year":2025},1)
+    right=save_item(conn,1,{"provider":"OpenAlex","id":"right","doi":"10.1000/right","title":"Ambiguous Shared Title!","year":2025},1)
+    assert left["id"]!=right["id"]
+    assert right["deduplication"]["possible_duplicates"]==[{"id":left["id"],"conflicting_doi":True}]
 
 def test_orcid_validation():
     assert canonical_orcid("https://orcid.org/0000-0002-1825-0097")=="0000-0002-1825-0097"

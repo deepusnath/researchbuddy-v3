@@ -23,6 +23,7 @@ TABLES = (
     "agent_runs",
     "notifications",
     "literature_items",
+    "literature_sources",
     "graph_nodes",
     "graph_edges",
     "calendar_events",
@@ -38,6 +39,8 @@ INTEGRITY_QUERIES = {
         FROM opportunities ORDER BY id""",
     "literature_items": """SELECT id,user_id,project_id,provider,external_id,doi,evidence_status,source_payload
         FROM literature_items ORDER BY id""",
+    "literature_sources": """SELECT id,literature_item_id,provider,external_id,doi,raw_payload,retrieved_at
+        FROM literature_sources ORDER BY id""",
     "graph_edges": "SELECT id,user_id,source_node_id,target_node_id,relation,evidence FROM graph_edges ORDER BY id",
     "verification_history": """SELECT id,opportunity_id,checked_at,status,content_hash,deadline_present,http_status,note
         FROM verification_history ORDER BY id""",
