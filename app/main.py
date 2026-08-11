@@ -4,14 +4,15 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from .auth import get_current_user, hash_password, verify_password, issue_session, now_iso
 from .db import init_db, get_conn, connect, one, all_rows, database_backend
 from .seed import seed_global_opportunities, seed_demo_user
 from .services.fit import fit_opportunity
-from .services.verifier import verify_opportunity, verify_all
+from .services.verifier import apply_user_deadline_review, verify_opportunity, verify_all
 from .services.scholarly import search_crossref, search_openalex, search_semantic_scholar, journal_radar
 from .services.provider_http import ProviderError
 from .services.discovery import discover_web_candidates
@@ -30,7 +31,7 @@ async def lifespan(app: FastAPI):
     yield
     stop_scheduler()
 
-app = FastAPI(title="ResearchBuddy OS V3", version="3.2.0", lifespan=lifespan)
+app = FastAPI(title="ResearchBuddy OS V3", version="3.3.0", lifespan=lifespan)
 app.include_router(v3_router)
 
 @app.middleware("http")
@@ -85,6 +86,17 @@ class OpportunityIn(BaseModel):
     source_type: str = "User-supplied official URL"
     source_label: str = ""
 
+    @field_validator("official_url")
+    @classmethod
+    def public_web_url(cls, value: str) -> str:
+        try:
+            parsed = urlsplit(value)
+        except ValueError as exc:
+            raise ValueError("Official URL is malformed") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("Official URL must be an HTTP(S) URL with a hostname and no embedded credentials")
+        return value
+
 class AbstractIn(BaseModel):
     project_id: int
     opportunity_id: int
@@ -98,7 +110,7 @@ class DiscoverIn(BaseModel):
 @app.get("/api/health")
 def health(conn=Depends(get_conn)):
     schema_version=one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]
-    return {"ok":True,"version":"3.2.0","time":now_iso()+"Z","database":database_backend(),"schema_version":schema_version}
+    return {"ok":True,"version":"3.3.0","time":now_iso()+"Z","database":database_backend(),"schema_version":schema_version}
 
 @app.post("/api/internal/maintenance",include_in_schema=False)
 def maintenance(authorization:str|None=Header(default=None),x_maintenance_token:str|None=Header(default=None)):
@@ -209,10 +221,11 @@ def list_opportunities(project_id: Optional[int] = None, user: dict = Depends(ge
         if not project:
             raise HTTPException(404, "Project not found")
     shorts = {x["opportunity_id"]: x["project_id"] for x in all_rows(conn, "SELECT * FROM shortlists WHERE user_id=?", (user["id"],))}
+    reviews = {x["opportunity_id"]: x for x in all_rows(conn,"SELECT * FROM opportunity_deadline_reviews WHERE user_id=?",(user["id"],))}
     out = []
     for opp in opps:
-        item = dict(opp)
-        item["fit"] = fit_opportunity(project, opp) if project else None
+        item = apply_user_deadline_review(opp,reviews.get(opp["id"]))
+        item["fit"] = fit_opportunity(project, item) if project else None
         item["shortlisted"] = opp["id"] in shorts
         item["shortlist_project_id"] = shorts.get(opp["id"])
         out.append(item)
@@ -234,14 +247,16 @@ def add_opportunity(body: OpportunityIn, user: dict = Depends(get_current_user),
 
 @app.post("/api/opportunities/{opportunity_id}/verify")
 async def verify_one(opportunity_id: int, user: dict = Depends(get_current_user), conn: sqlite3.Connection = Depends(get_conn)):
-    opp = one(conn, "SELECT * FROM opportunities WHERE id=? AND (owner_user_id IS NULL OR owner_user_id=?)", (opportunity_id, user["id"]))
+    opp = one(conn, "SELECT * FROM opportunities WHERE id=? AND owner_user_id=?", (opportunity_id, user["id"]))
     if not opp:
+        if one(conn, "SELECT id FROM opportunities WHERE id=? AND owner_user_id IS NULL", (opportunity_id,)):
+            raise HTTPException(403, "Shared sources are refreshed by the scheduled verifier")
         raise HTTPException(404, "Opportunity not found")
-    return await verify_opportunity(conn, opp)
+    return await verify_opportunity(conn, opp, actor_user_id=user["id"])
 
 @app.post("/api/opportunities/verify-all")
 async def verify_everything(user: dict = Depends(get_current_user), conn: sqlite3.Connection = Depends(get_conn)):
-    return await verify_all(conn)
+    return await verify_all(conn,user["id"])
 
 @app.post("/api/radar/discover")
 async def discover(body: DiscoverIn, user: dict = Depends(get_current_user), conn: sqlite3.Connection = Depends(get_conn)):
@@ -283,11 +298,16 @@ def unshortlist(opportunity_id: int, user: dict = Depends(get_current_user), con
 @app.get("/api/shortlist")
 def get_shortlist(user: dict = Depends(get_current_user), conn: sqlite3.Connection = Depends(get_conn)):
     out = []
+    reviews = {
+        row["opportunity_id"]: row
+        for row in all_rows(conn, "SELECT * FROM opportunity_deadline_reviews WHERE user_id=?", (user["id"],))
+    }
     for s in all_rows(conn, "SELECT * FROM shortlists WHERE user_id=?", (user["id"],)):
         opp = one(conn, "SELECT * FROM opportunities WHERE id=?", (s["opportunity_id"],))
         project = one(conn, "SELECT * FROM projects WHERE id=?", (s["project_id"],))
         if opp and project:
-            out.append({"shortlist": s, "opportunity": opp, "project": project, "fit": fit_opportunity(project, opp)})
+            effective_opp=apply_user_deadline_review(opp,reviews.get(opp["id"]))
+            out.append({"shortlist": s, "opportunity": effective_opp, "project": project, "fit": fit_opportunity(project, effective_opp)})
     return out
 
 @app.post("/api/submission/abstract")
@@ -296,6 +316,8 @@ async def abstract(body: AbstractIn, user: dict = Depends(get_current_user), con
     opp = one(conn, "SELECT * FROM opportunities WHERE id=? AND (owner_user_id IS NULL OR owner_user_id=?)", (body.opportunity_id, user["id"]))
     if not project or not opp:
         raise HTTPException(404, "Project or opportunity not found")
+    review=one(conn,"SELECT * FROM opportunity_deadline_reviews WHERE user_id=? AND opportunity_id=?",(user["id"],opp["id"]))
+    opp=apply_user_deadline_review(opp,review)
     return await generate_abstract(project, opp, body.use_llm)
 
 @app.get("/api/submission/plan/{project_id}/{opportunity_id}")
@@ -304,6 +326,8 @@ def plan(project_id: int, opportunity_id: int, user: dict = Depends(get_current_
     opp = one(conn, "SELECT * FROM opportunities WHERE id=? AND (owner_user_id IS NULL OR owner_user_id=?)", (opportunity_id, user["id"]))
     if not project or not opp:
         raise HTTPException(404, "Project or opportunity not found")
+    review=one(conn,"SELECT * FROM opportunity_deadline_reviews WHERE user_id=? AND opportunity_id=?",(user["id"],opp["id"]))
+    opp=apply_user_deadline_review(opp,review)
     if not opp.get("deadline"):
         return {"deadline": None, "warning": "No verified deadline stored. Re-check the official CFP first.", "steps": []}
     deadline = date.fromisoformat(opp["deadline"])

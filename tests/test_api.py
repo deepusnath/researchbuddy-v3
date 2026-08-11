@@ -32,8 +32,8 @@ def test_authenticated_v3_library_calendar_and_logout(tmp_path):
 def test_security_headers_and_hidden_maintenance_endpoint(tmp_path):
     client=client_for(tmp_path)
     response=client.get("/api/health",headers={"x-forwarded-proto":"https"})
-    assert response.status_code==200 and response.json()["version"]=="3.2.0"
-    assert response.json()["database"]=="sqlite" and response.json()["schema_version"]==3
+    assert response.status_code==200 and response.json()["version"]=="3.3.0"
+    assert response.json()["database"]=="sqlite" and response.json()["schema_version"]==4
     assert response.headers["x-content-type-options"]=="nosniff"
     assert response.headers["x-frame-options"]=="DENY"
     assert "max-age" in response.headers["strict-transport-security"]
@@ -45,4 +45,10 @@ def test_login_throttles_repeated_failures(tmp_path):
     for _ in range(10):
         assert client.post("/api/auth/login",json={"email":"researcher@example.org","password":"wrong-password"}).status_code==401
     assert client.post("/api/auth/login",json={"email":"researcher@example.org","password":"wrong-password"}).status_code==429
+    app.dependency_overrides.clear()
+
+def test_opportunity_rejects_unsafe_url_scheme(tmp_path):
+    client=client_for(tmp_path);token=register(client);headers={"Authorization":f"Bearer {token}"}
+    response=client.post("/api/opportunities",headers=headers,json={"title":"Unsafe","venue":"Unknown","official_url":"file:///etc/passwd"})
+    assert response.status_code==422
     app.dependency_overrides.clear()
