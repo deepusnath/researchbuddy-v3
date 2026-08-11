@@ -13,11 +13,11 @@ Never put database URLs, passwords, decrypted dumps, or backup keys in issues, c
 
 ## Migration
 
-1. Put the application in a short maintenance window and retain the original Render `DATABASE_URL` for rollback.
+1. Put the application in a short maintenance window, stop user writes, and retain the original Render `DATABASE_URL` for rollback.
 2. Capture a source manifest with `python -m scripts.database_integrity snapshot`.
 3. Run `pg_dump --format=custom --no-owner --no-privileges` against Render using PostgreSQL 18 client tools.
 4. Restore into an empty Neon database with `pg_restore --no-owner --no-privileges`.
-5. Capture the Neon manifest and compare schema version, every table's row count, and the integrity digest.
+5. Before allowing writes, capture the Neon manifest and compare schema version, every table's row count, and the integrity digest. After cutover, new writes will correctly change the manifest.
 6. Change Render's `DATABASE_URL`, redeploy, and verify `/api/health` reports `database: postgresql`.
 7. Exercise login, library provenance, opportunity verification history, knowledge graph, and calendar reads.
 8. Trigger the encrypted backup workflow and confirm its isolated restore verification passes.
