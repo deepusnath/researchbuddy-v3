@@ -14,7 +14,8 @@ def test_versioned_sqlite_migration_is_idempotent(tmp_path):
     url=f"sqlite:///{tmp_path/'migration.db'}"
     init_db(url);init_db(url)
     conn=sqlite3.connect(tmp_path/'migration.db');conn.row_factory=sqlite3.Row
-    assert one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]==2
+    assert one(conn,"SELECT MAX(version) AS version FROM schema_migrations")["version"]==3
+    assert one(conn,"SELECT COUNT(*) AS count FROM literature_sources")["count"]==0
     assert one(conn,"SELECT name FROM sqlite_master WHERE type='table' AND name='literature_items'")
     assert one(conn,"SELECT name FROM sqlite_master WHERE type='table' AND name='auth_attempts'")
 

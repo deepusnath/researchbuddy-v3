@@ -9,6 +9,8 @@ from .db import get_conn, all_rows, one
 from .services.intelligence import rebuild_graph, portfolio_strategy, researcher_brief
 from .services.library import save_item, import_orcid
 from .services.scholarly import search_crossref, search_openalex, search_semantic_scholar, journal_radar
+from .services.bibliography import deduplicate_records
+from .services.provider_http import ProviderError
 
 router=APIRouter(prefix="/api/v3",tags=["V3"])
 
@@ -16,7 +18,7 @@ class LibraryIn(BaseModel):
     project_id: Optional[int]=None
     provider: str="manual"; external_id: str=""; doi: str=""; title: str
     authors: Any=""; abstract: str=""; venue: str=""; publication_year: Optional[int]=None
-    citation_count: int=0; item_type: str=""; url: str=""; tags: str=""; notes: str=""
+    citation_count: Optional[int]=None; item_type: str=""; url: str=""; tags: str=""; notes: str=""
     evidence_status: str="metadata_only"
 
 class SaveSearchIn(BaseModel):
@@ -36,7 +38,9 @@ def _owned_project(conn,uid,pid):
 def library(project_id:Optional[int]=None,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
     sql="SELECT * FROM literature_items WHERE user_id=?"; params=[user["id"]]
     if project_id: sql+=" AND project_id=?"; params.append(project_id)
-    return all_rows(conn,sql+" ORDER BY publication_year DESC,updated_at DESC",tuple(params))
+    items=all_rows(conn,sql+" ORDER BY publication_year DESC,updated_at DESC",tuple(params))
+    for item in items:item["sources"]=all_rows(conn,"SELECT provider,external_id,doi,raw_payload,retrieved_at FROM literature_sources WHERE literature_item_id=? ORDER BY provider,external_id",(item["id"],))
+    return items
 
 @router.post("/library")
 def add_library(body:LibraryIn,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
@@ -57,19 +61,22 @@ def delete_library(item_id:int,user:dict=Depends(get_current_user),conn:sqlite3.
 @router.get("/scholar/search")
 async def multi_search(q:str,providers:str="crossref,openalex,semantic_scholar",rows:int=Query(12,ge=1,le=50),user:dict=Depends(get_current_user)):
     if not q.strip():raise HTTPException(400,"Query required")
-    funcs={"crossref":search_crossref,"openalex":search_openalex,"semantic_scholar":search_semantic_scholar};out={}
+    funcs={"crossref":search_crossref,"openalex":search_openalex,"semantic_scholar":search_semantic_scholar};out={};combined=[]
     for provider in dict.fromkeys(x.strip() for x in providers.split(",") if x.strip()):
         if provider not in funcs:raise HTTPException(400,f"Unknown provider: {provider}")
-        try:out[provider]={"items":await funcs[provider](q,rows),"error":None}
-        except Exception as e:out[provider]={"items":[],"error":str(e)}
-    return {"query":q,"providers":out,"integrity_note":"Results are provider metadata. Verify full text and citation details before scholarly use."}
+        try:
+            items=await funcs[provider](q,rows);out[provider]={"items":items,"error":None};combined.extend(items)
+        except ProviderError as e:out[provider]={"items":[],"error":e.as_dict()}
+        except Exception:out[provider]={"items":[],"error":{"provider":provider,"code":"adapter_error","message":"Provider response could not be normalized","retryable":False}}
+    return {"query":q,"providers":out,"deduplication":deduplicate_records(combined),"integrity_note":"Results are attributed provider metadata. Exact DOI/provider-ID duplicates are collapsed; uncertain title/year matches remain separate and flagged. Verify full text before scholarly use."}
 
 @router.post("/orcid/import")
 async def orcid_import(body:OrcidIn,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
     _owned_project(conn,user["id"],body.project_id)
     try:return await import_orcid(conn,user["id"],body.orcid,body.project_id)
     except ValueError as e:raise HTTPException(400,str(e))
-    except Exception as e:raise HTTPException(502,f"ORCID import failed: {e}")
+    except ProviderError as e:raise HTTPException(503,e.as_dict())
+    except Exception:raise HTTPException(502,"ORCID response could not be normalized")
 
 @router.post("/knowledge-graph/rebuild")
 def graph_rebuild(user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):return rebuild_graph(conn,user["id"])
