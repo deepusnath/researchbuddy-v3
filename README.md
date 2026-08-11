@@ -91,3 +91,5 @@ Imported ORCID and scholarly-provider records are labeled as metadata claims, no
 ```bash
 pytest -q
 ```
+
+GitHub Actions also runs Python compilation, JavaScript and deployment-YAML validation, the complete SQLite test suite, a real PostgreSQL integration flow, and dependency vulnerability auditing. See `docs/branch-protection.md` for the required `main` branch gates.
