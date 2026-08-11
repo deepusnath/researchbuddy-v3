@@ -1,6 +1,6 @@
 # ADR-0002: Non-expiring PostgreSQL and independent encrypted backups
 
-**Status:** Accepted, migration pending
+**Status:** Accepted
 **Date:** 2026-08-11
 **Deciders:** ResearchBuddy maintainer
 
@@ -25,6 +25,14 @@ Do not delete the Render database during migration. Export and verify its manife
 - GitHub must hold `PRODUCTION_DATABASE_URL` and a high-entropy `BACKUP_ENCRYPTION_KEY` in the protected `production` environment.
 - Backup artifacts are encrypted before upload and expire after 30 days.
 - A free provider still has quotas and no production SLA; upgrade before material or regulated research use.
+
+## Completion evidence
+
+- On 2026-08-11, the Render source and Neon target both reported schema version 2, identical row counts, and integrity digest `3facc8e412b6e7fe71494c5acd23ae6cde267695a145e4f179316abbed21faf9` before cutover.
+- Render deployed commit `fe5f8cd` with Neon as `DATABASE_URL`; the live health check reported PostgreSQL and schema version 2.
+- GitHub Actions run `31449433401` created the first production dump, restored it into isolated PostgreSQL 18, matched the live provenance manifest, encrypted the dump, removed plaintext, and uploaded the 30-day artifact.
+- The old Render database remains unchanged during the rollback window.
+- New post-cutover account, project, session, and audit rows make later manifests intentionally differ from the frozen migration baseline. Restore verification compares each backup against a manifest captured in the same backup run.
 
 ## Sources checked
 
