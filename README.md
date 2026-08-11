@@ -19,6 +19,14 @@ V3 is an additive upgrade: existing V2 accounts, projects, opportunities, shortl
 
 The V3 API is under `/api/v3`; V2 routes remain available for compatibility.
 
+## V3.3 opportunity evidence and deadline review
+
+- Verification records requested and final URLs, redirect/domain changes, status and content metadata, retained date evidence, and extraction confidence.
+- Sources are classified as official, aggregator, expired, or inaccessible; content change is tracked separately as verification status.
+- Candidate deadlines never replace a stored deadline automatically. A researcher must explicitly accept or reject the retained candidate in Opportunity Radar.
+- HTTP(S)-only URL admission, public-address resolution, per-redirect validation, bounded redirects, and response limits protect the verifier from unsafe targets.
+- Schema migration 4 adds bounded verification history and human-review fields.
+
 ## V3.2 provider integrity and provenance
 
 - Crossref, OpenAlex, Semantic Scholar, and ORCID share bounded retry, timeout, cache, and normalized-error behavior.
@@ -85,7 +93,7 @@ Discovered pages are deliberately stored as **unverified candidates**. ResearchB
 
 ## Scheduled agent
 
-Every `VERIFY_INTERVAL_HOURS`, ResearchBuddy fetches stored opportunity source pages, hashes page text to detect changes, records an append-only verification event, alerts users if shortlisted CFP sources change, synchronizes deadlines, and creates deadline reminders. The same cycle persists daily briefs and weekly briefs on Mondays.
+Every `VERIFY_INTERVAL_HOURS`, ResearchBuddy safely fetches stored opportunity source pages, hashes page text to detect changes, records a retained verification event, alerts users if shortlisted CFP sources change, synchronizes already-stored deadlines, and creates deadline reminders. Extracted candidate deadlines remain pending until explicit human review. The same cycle persists daily briefs and weekly briefs on Mondays.
 
 For production, move scheduled work to a dedicated queue/worker so multiple API workers cannot duplicate jobs.
 
@@ -106,3 +114,5 @@ GitHub Actions also runs Python compilation, JavaScript and deployment-YAML vali
 Production database migration, encrypted backup, restore verification, and rollback procedures are documented in `docs/database-runbook.md`.
 
 Scholarly-provider retry, pagination, caching, normalization, provenance, and deduplication rules are documented in `docs/provider-integrations.md`.
+
+Opportunity source evidence, deadline extraction, review states, and SSRF safeguards are documented in `docs/opportunity-verification.md`.

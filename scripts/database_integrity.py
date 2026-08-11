@@ -28,6 +28,7 @@ TABLES = (
     "graph_edges",
     "calendar_events",
     "verification_history",
+    "opportunity_deadline_reviews",
     "researcher_briefs",
     "auth_attempts",
 )
@@ -35,15 +36,20 @@ TABLES = (
 INTEGRITY_QUERIES = {
     "projects": "SELECT id,user_id,evidence_status FROM projects ORDER BY id",
     "opportunities": """SELECT id,owner_user_id,official_url,source_type,source_label,source_hash,
-        last_verified_at,verification_status,verification_note,discovered_by
+        last_verified_at,verification_status,verification_note,source_classification,verification_final_url,
+        deadline_candidate,deadline_candidate_confidence,deadline_candidate_evidence,deadline_review_state,discovered_by
         FROM opportunities ORDER BY id""",
     "literature_items": """SELECT id,user_id,project_id,provider,external_id,doi,evidence_status,source_payload
         FROM literature_items ORDER BY id""",
     "literature_sources": """SELECT id,literature_item_id,provider,external_id,doi,raw_payload,retrieved_at
         FROM literature_sources ORDER BY id""",
     "graph_edges": "SELECT id,user_id,source_node_id,target_node_id,relation,evidence FROM graph_edges ORDER BY id",
-    "verification_history": """SELECT id,opportunity_id,checked_at,status,content_hash,deadline_present,http_status,note
+    "verification_history": """SELECT id,opportunity_id,user_id,checked_at,status,content_hash,deadline_present,http_status,note,
+        requested_url,final_url,initial_domain,final_domain,domain_changed,redirect_chain,content_type,content_length,
+        etag,last_modified,source_classification,deadline_candidates,extraction_evidence,extraction_confidence,review_state,error_code
         FROM verification_history ORDER BY id""",
+    "opportunity_deadline_reviews": """SELECT id,user_id,opportunity_id,candidate_deadline,action,evidence,confidence,source_hash,final_url,source_classification,reviewed_at
+        FROM opportunity_deadline_reviews ORDER BY id""",
 }
 
 

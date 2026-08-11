@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json, sqlite3
 from datetime import date
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from .auth import get_current_user, now_iso
@@ -11,6 +11,7 @@ from .services.library import save_item, import_orcid
 from .services.scholarly import search_crossref, search_openalex, search_semantic_scholar, journal_radar
 from .services.bibliography import deduplicate_records
 from .services.provider_http import ProviderError
+from .services.verifier import DeadlineReviewError, apply_user_deadline_review, review_deadline_candidate
 
 router=APIRouter(prefix="/api/v3",tags=["V3"])
 
@@ -31,8 +32,18 @@ class EventIn(BaseModel):
     title: str; due_on: date; event_type: str="research"; project_id: Optional[int]=None
     opportunity_id: Optional[int]=None; status: str="pending"; notes: str=""
 
+class DeadlineReviewIn(BaseModel):
+    action: Literal["accept","reject"]
+    candidate: date
+
 def _owned_project(conn,uid,pid):
     if pid and not one(conn,"SELECT id FROM projects WHERE id=? AND user_id=?",(pid,uid)): raise HTTPException(404,"Project not found")
+
+def _project_opportunities(conn,user_id,where_sql,params=()):
+    rows=all_rows(conn,f"SELECT * FROM opportunities WHERE (owner_user_id IS NULL OR owner_user_id=?) AND ({where_sql})",(user_id,*params))
+    reviews={row["opportunity_id"]:row for row in all_rows(conn,"SELECT * FROM opportunity_deadline_reviews WHERE user_id=?",(user_id,))}
+    projected=[apply_user_deadline_review(row,reviews.get(row["id"])) for row in rows]
+    return sorted(projected,key=lambda row:(row.get("effective_deadline") is None,row.get("effective_deadline") or "",row["id"]))
 
 @router.get("/library")
 def library(project_id:Optional[int]=None,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
@@ -100,11 +111,11 @@ def strategy(user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends
 
 @router.get("/radar/conferences")
 def conference_radar(user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
-    return all_rows(conn,"SELECT * FROM opportunities WHERE (owner_user_id IS NULL OR owner_user_id=?) AND lower(opportunity_type) LIKE '%conference%' ORDER BY deadline IS NULL,deadline",(user["id"],))
+    return _project_opportunities(conn,user["id"],"lower(opportunity_type) LIKE '%conference%'")
 
 @router.get("/radar/journals")
 async def journals(q:str="",user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
-    calls=all_rows(conn,"SELECT * FROM opportunities WHERE (owner_user_id IS NULL OR owner_user_id=?) AND (lower(opportunity_type) LIKE '%journal%' OR lower(opportunity_type) LIKE '%special%') ORDER BY deadline IS NULL,deadline",(user["id"],))
+    calls=_project_opportunities(conn,user["id"],"lower(opportunity_type) LIKE '%journal%' OR lower(opportunity_type) LIKE '%special%'")
     evidence=[]
     if q:
         try:evidence=await journal_radar(q)
@@ -112,9 +123,21 @@ async def journals(q:str="",user:dict=Depends(get_current_user),conn:sqlite3.Con
     return {"calls":calls,"publication_signals":evidence,"integrity_note":"Publication signals are descriptive metadata counts, not journal recommendations or quality rankings."}
 
 @router.get("/opportunities/{opportunity_id}/verification-history")
-def verification_history(opportunity_id:int,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
+def verification_history(opportunity_id:int,before_id:Optional[int]=None,limit:int=Query(50,ge=1,le=200),user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
     if not one(conn,"SELECT id FROM opportunities WHERE id=? AND (owner_user_id IS NULL OR owner_user_id=?)",(opportunity_id,user["id"])):raise HTTPException(404,"Opportunity not found")
-    return all_rows(conn,"SELECT * FROM verification_history WHERE opportunity_id=? ORDER BY checked_at DESC",(opportunity_id,))
+    sql="SELECT * FROM verification_history WHERE opportunity_id=? AND (user_id IS NULL OR user_id=?)";params=[opportunity_id,user["id"]]
+    if before_id:sql+=" AND id<?";params.append(before_id)
+    rows=all_rows(conn,sql+" ORDER BY id DESC LIMIT ?",tuple(params+[limit+1]));has_more=len(rows)>limit;rows=rows[:limit]
+    for row in rows:
+        for field in ("redirect_chain","deadline_candidates","extraction_evidence"):
+            try:row[field]=json.loads(row[field])
+            except (json.JSONDecodeError,TypeError):pass
+    return {"items":rows,"next_cursor":rows[-1]["id"] if has_more and rows else None,"has_more":has_more}
+
+@router.post("/opportunities/{opportunity_id}/deadline-review")
+def review_deadline(opportunity_id:int,body:DeadlineReviewIn,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
+    try:return review_deadline_candidate(conn,user["id"],opportunity_id,body.candidate.isoformat(),body.action)
+    except DeadlineReviewError as exc:raise HTTPException(exc.status_code,str(exc))
 
 @router.get("/calendar")
 def calendar(start:Optional[date]=None,end:Optional[date]=None,user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
@@ -132,9 +155,24 @@ def add_event(body:EventIn,user:dict=Depends(get_current_user),conn:sqlite3.Conn
 @router.post("/calendar/sync-shortlists")
 def sync_shortlists(user:dict=Depends(get_current_user),conn:sqlite3.Connection=Depends(get_conn)):
     created=0;now=now_iso()
-    for row in all_rows(conn,"SELECT s.project_id,o.id opportunity_id,o.title,o.deadline FROM shortlists s JOIN opportunities o ON o.id=s.opportunity_id WHERE s.user_id=? AND o.deadline IS NOT NULL",(user["id"],)):
-        if not one(conn,"SELECT id FROM calendar_events WHERE user_id=? AND opportunity_id=? AND event_type='submission_deadline'",(user["id"],row["opportunity_id"])):
-            conn.execute("INSERT INTO calendar_events(user_id,project_id,opportunity_id,title,event_type,due_on,status,source,notes,created_at,updated_at) VALUES(?,?,?,?,? ,?,'pending','shortlist','Verify the official deadline before acting.',?,?)",(user["id"],row["project_id"],row["opportunity_id"],row["title"],"submission_deadline",row["deadline"],now,now));created+=1
+    for row in all_rows(conn,"""SELECT s.project_id,o.id opportunity_id,o.title,
+        CASE WHEN r.action='accept' AND r.candidate_deadline=o.deadline_candidate
+          AND r.source_hash=o.source_hash AND r.final_url=o.verification_final_url
+          THEN r.candidate_deadline ELSE o.deadline END deadline,
+        CASE WHEN r.action='accept' AND r.candidate_deadline=o.deadline_candidate
+          AND r.source_hash=o.source_hash AND r.final_url=o.verification_final_url
+          THEN 1 ELSE 0 END accepted
+        FROM shortlists s JOIN opportunities o ON o.id=s.opportunity_id
+        LEFT JOIN opportunity_deadline_reviews r ON r.user_id=s.user_id AND r.opportunity_id=o.id
+        WHERE s.user_id=? AND (o.deadline IS NOT NULL OR (r.action='accept' AND r.candidate_deadline=o.deadline_candidate
+          AND r.source_hash=o.source_hash AND r.final_url=o.verification_final_url))""",(user["id"],)):
+        source="human_verified_deadline" if row["accepted"] else "shortlist"
+        notes="Deadline accepted from retained source evidence by this researcher." if row["accepted"] else "Verify the official deadline before acting."
+        existing=one(conn,"SELECT id FROM calendar_events WHERE user_id=? AND opportunity_id=? AND event_type='submission_deadline' AND source IN ('shortlist','human_verified_deadline')",(user["id"],row["opportunity_id"]))
+        if existing:
+            conn.execute("UPDATE calendar_events SET due_on=?,source=?,notes=?,updated_at=? WHERE id=?",(row["deadline"],source,notes,now,existing["id"]))
+        else:
+            conn.execute("INSERT INTO calendar_events(user_id,project_id,opportunity_id,title,event_type,due_on,status,source,notes,created_at,updated_at) VALUES(?,?,?,?,? ,?,'pending',?,?,?,?)",(user["id"],row["project_id"],row["opportunity_id"],row["title"],"submission_deadline",row["deadline"],source,notes,now,now));created+=1
     conn.commit();return {"created":created}
 
 @router.post("/briefs/{cadence}")
